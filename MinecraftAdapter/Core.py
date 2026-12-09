@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ErisPulse import sdk
 from ErisPulse.Core.Bases import BaseConfig, BotAccountConfig, BaseAdapter
+from ErisPulse.Core.Event.session_type import register_custom_type, unregister_custom_type
 try:
     from ErisPulse.runtime.tasks import spawn_background
 except ImportError:  # pragma: no cover
@@ -320,6 +321,10 @@ class MinecraftAdapter(BaseAdapter):
     # ==================== 生命周期 ====================
 
     async def start(self):
+        # 自定义会话类型 server（全服）：接收/发送同名，目标 ID 字段 group_id（值为 bot_id）
+        register_custom_type(
+            receive_type="server", send_type="server", id_field="group_id", platform=self._platform
+        )
         for name, account in self.enabled_accounts.items():
             rt = self._runtimes.get(name)
             if rt is None:
@@ -441,6 +446,7 @@ class MinecraftAdapter(BaseAdapter):
                     await self.emit_meta("disconnect", rt.bot_id)
                 except Exception:
                     pass
+        unregister_custom_type("server", platform=self._platform)
         self.logger.info("Minecraft 适配器已关闭")
 
     # ==================== 日志事件 ====================
@@ -541,7 +547,8 @@ class MinecraftAdapter(BaseAdapter):
             ev["alt_message"] = text
         if operator_id is not None:
             ev["operator_id"] = operator_id
-        if etype == "notice":
+        # 会话目标字段：group_id = bot_id（服务器标识，见 platform-features.md 事件字段示例）
+        if etype in ("message", "notice"):
             ev["group_id"] = rt.bot_id
         try:
             asyncio.create_task(self.emit_event(ev))
