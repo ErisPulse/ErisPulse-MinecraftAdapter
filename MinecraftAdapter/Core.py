@@ -16,7 +16,7 @@ try:
 except ImportError:  # pragma: no cover
     spawn_background = None
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 MIN_FRAMEWORK_VERSION = (2, 7, 1)
 
