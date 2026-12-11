@@ -6,7 +6,7 @@ import struct
 import time as _time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ErisPulse import sdk
 from ErisPulse.Core import logger as _core_logger
