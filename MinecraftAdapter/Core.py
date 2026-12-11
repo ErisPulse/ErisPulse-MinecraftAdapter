@@ -16,7 +16,7 @@ try:
 except ImportError:  # pragma: no cover
     spawn_background = None
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 
 MIN_FRAMEWORK_VERSION = (2, 7, 1)
 
@@ -173,6 +173,15 @@ MinecraftAccountConfig._schema_meta = {
 }
 
 
+@dataclass
+class MinecraftGlobalConfig(BaseConfig):
+    """Minecraft 全局配置
+
+    本适配器无全局配置项：全部行为由 accounts 下各服务器账户配置决定。
+    保留空声明以固定配置形态，后续新增全局项直接在此追加字段。
+    """
+
+
 # ══════════════════════════════════════════════════════════════
 # RCON 协议（Minecraft Server RCON，Source RCON 同构）
 # 包结构: [length:i32][id:i32][type:i32][body bytes][null][null]
@@ -306,7 +315,7 @@ class MinecraftAdapter(BaseAdapter):
     """
 
     _platform = "minecraft"
-    ConfigClass = None
+    ConfigClass = MinecraftGlobalConfig
     AccountConfigClass = MinecraftAccountConfig
 
     def __init__(self, sdk_ref=None):
