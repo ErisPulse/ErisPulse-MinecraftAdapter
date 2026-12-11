@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover
 
 __version__ = "0.1.6"
 
-MIN_FRAMEWORK_VERSION = (2, 7, 1)
+MIN_FRAMEWORK_VERSION = (2, 11, 1)
 
 # RCON 行为参数（使用位置：RconClient.connect / RconClient.exec）
 RCON_CONNECT_TIMEOUT = 10.0
@@ -335,6 +335,8 @@ class MinecraftAdapter(BaseAdapter):
     3. 任意命令：await adapter.Api.exec("whitelist add Steve")
     {!--< /tips >!--}
     """
+
+    min_sdk_version = "2.11.1"
 
     _platform = "minecraft"
     ConfigClass = MinecraftGlobalConfig
