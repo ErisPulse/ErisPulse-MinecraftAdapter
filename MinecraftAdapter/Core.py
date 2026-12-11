@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from ErisPulse import sdk
+from ErisPulse.Core import logger as _core_logger
 from ErisPulse.Core.Bases import BaseConfig, BotAccountConfig, BaseAdapter
 from ErisPulse.Core.Event.session_type import register_custom_type, unregister_custom_type
 try:
@@ -16,9 +17,15 @@ try:
 except ImportError:  # pragma: no cover
     spawn_background = None
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 MIN_FRAMEWORK_VERSION = (2, 7, 1)
+
+# RCON 行为参数（使用位置：RconClient.connect / RconClient.exec）
+RCON_CONNECT_TIMEOUT = 10.0
+RCON_EXEC_TIMEOUT = 30.0
+
+_logger = _core_logger.get_child("MinecraftRcon", relative=False)
 
 
 def _forward_node_text(node: Dict) -> str:
@@ -214,19 +221,25 @@ class RconClient:
         return self._writer is not None and not self._writer.is_closing()
 
     async def connect(self):
+        """建立 TCP 连接并完成 RCON 认证。
+
+        :return: 认证成功返回 True
+        :raises RconError: 认证响应类型异常或密码错误（响应 rid=-1）
+        :raises asyncio.TimeoutError: 建连超过 RCON_CONNECT_TIMEOUT 秒
+        """
         self._reader, self._writer = await asyncio.wait_for(
-            asyncio.open_connection(self.host, self.port), timeout=10
+            asyncio.open_connection(self.host, self.port), timeout=RCON_CONNECT_TIMEOUT
         )
         # 认证
         rid = self._next_id()
         await self._send_packet(rid, SERVERDATA_AUTH, self.password)
-        ptype, payload = await self._recv_packet()
+        resp_rid, ptype, _ = await self._recv_packet()
         # 部分实现先回一个空的 RESPONSE_VALUE，再回 AUTH_RESPONSE
         if ptype == SERVERDATA_RESPONSE_VALUE:
-            ptype, payload = await self._recv_packet()
+            resp_rid, ptype, _ = await self._recv_packet()
         if ptype != SERVERDATA_AUTH_RESPONSE:
             raise RconError(f"RCON 认证响应异常: type={ptype}")
-        if rid == -1:
+        if resp_rid == -1:
             raise RconError("RCON 认证失败：密码错误")
         return True
 
@@ -249,7 +262,14 @@ class RconClient:
         text = body[8:-2].decode("utf-8", errors="replace")
         return rid, ptype, text
 
-    async def exec(self, command: str, timeout: float = 30.0) -> str:
+    async def exec(self, command: str, timeout: float = RCON_EXEC_TIMEOUT) -> str:
+        """执行 RCON 命令并返回响应文本。
+
+        :param command: 服务端命令文本
+        :param timeout: 发送与接收各自的超时秒数（默认 RCON_EXEC_TIMEOUT）
+        :return: 命令响应文本
+        :raises RconError: 连接未建立、超时或连接中断（中断后连接置空，由重连循环恢复）
+        """
         if not self.connected:
             raise RconError("RCON 连接未建立")
         async with self._lock:
@@ -264,12 +284,14 @@ class RconClient:
                 raise RconError(f"RCON 命令执行失败: {e}") from e
 
     async def close(self):
+        """关闭连接并置空读写流；close 失败仅 debug 留痕，不抛出。"""
         if self._writer:
             try:
                 self._writer.close()
                 await self._writer.wait_closed()
-            except Exception:
-                pass
+            except Exception as e:
+                # best-effort：连接可能已被对端重置，close 失败不阻断置空
+                _logger.debug(f"RCON 关闭连接失败 ({self.host}:{self.port}): {e}")
         self._writer = None
         self._reader = None
 
@@ -318,6 +340,11 @@ class MinecraftAdapter(BaseAdapter):
     ConfigClass = MinecraftGlobalConfig
     AccountConfigClass = MinecraftAccountConfig
 
+    # RCON 重连/保活行为参数（使用位置：_run_account / _rcon_keepalive）
+    RCON_RECONNECT_BASE_DELAY = 5.0
+    RCON_RECONNECT_MAX_DELAY = 300.0
+    RCON_KEEPALIVE_INTERVAL = 30.0
+
     def __init__(self, sdk_ref=None):
         super().__init__(sdk_ref)
         _check_framework_version()
@@ -349,13 +376,13 @@ class MinecraftAdapter(BaseAdapter):
 
     async def _run_account(self, rt: _AccountRuntime):
         """RCON 常驻连接（断线指数重连）+ 可选日志监听"""
-        backoff = 5
+        backoff = self.RCON_RECONNECT_BASE_DELAY
         while True:
             try:
                 rt.rcon = RconClient(rt.config.host, rt.config.port, rt.config.password)
                 await rt.rcon.connect()
                 rt.connected = True
-                backoff = 5
+                backoff = self.RCON_RECONNECT_BASE_DELAY
                 self.logger.info(f"账户 {rt.name} RCON 已连接 {rt.config.host}:{rt.config.port}")
                 await self.emit_meta("connect", rt.bot_id, user_name=rt.name)
 
@@ -376,18 +403,19 @@ class MinecraftAdapter(BaseAdapter):
                     rt.connected = False
                     try:
                         await self.emit_meta("disconnect", rt.bot_id)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        # best-effort：disconnect 元事件发射失败不阻断重连清理
+                        self.logger.debug(f"账户 {rt.name} 断线时发射 disconnect 元事件失败: {e}")
                 if rt.rcon:
                     await rt.rcon.close()
                     rt.rcon = None
             await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 300)
+            backoff = min(backoff * 2, self.RCON_RECONNECT_MAX_DELAY)
 
     async def _rcon_keepalive(self, rt: _AccountRuntime):
-        """每 30 秒空命令保活，维持连接并快速感知断线"""
+        """每 RCON_KEEPALIVE_INTERVAL 秒空命令保活，维持连接并快速感知断线"""
         while True:
-            await asyncio.sleep(30)
+            await asyncio.sleep(self.RCON_KEEPALIVE_INTERVAL)
             if rt.rcon and rt.rcon.connected:
                 try:
                     await rt.rcon.exec("list")
@@ -453,8 +481,9 @@ class MinecraftAdapter(BaseAdapter):
                 rt.connected = False
                 try:
                     await self.emit_meta("disconnect", rt.bot_id)
-                except Exception:
-                    pass
+                except Exception as e:
+                    # best-effort：disconnect 元事件发射失败不阻断其余账户清理
+                    self.logger.debug(f"账户 {rt.name} 关闭时发射 disconnect 元事件失败: {e}")
         unregister_custom_type("server", platform=self._platform)
         self.logger.info("Minecraft 适配器已关闭")
 
@@ -472,7 +501,9 @@ class MinecraftAdapter(BaseAdapter):
         rt.log_offset = os.path.getsize(path)
         try:
             rt.log_inode = os.stat(path).st_ino
-        except OSError:
+        except OSError as e:
+            # 文件系统不支持 inode 时跳过滚动检测，仅按大小回绕判断
+            self.logger.debug(f"账户 {rt.name} 读取日志 inode 失败（跳过滚动检测）: {e}")
             rt.log_inode = None
         self.logger.info(f"账户 {rt.name} 日志监听已启动: {path}")
 
@@ -484,7 +515,9 @@ class MinecraftAdapter(BaseAdapter):
                     continue
                 try:
                     inode = os.stat(path).st_ino
-                except OSError:
+                except OSError as e:
+                    # 文件瞬时不可读（滚动/占用）：本轮跳过，下一轮询重试
+                    self.logger.debug(f"账户 {rt.name} 日志 stat 失败，本轮跳过: {e}")
                     continue
                 if rt.log_inode is not None and inode != rt.log_inode:
                     # 日志滚动：重置到新文件开头
