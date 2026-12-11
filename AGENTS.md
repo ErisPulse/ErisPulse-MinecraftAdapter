@@ -7,7 +7,7 @@
 - 2. 入口点 `erispulse.adapter`：`minecraft = MinecraftAdapter:MinecraftAdapter`；服务器会话经 register_custom_type 注册 "server" 目标类型，消息事件 group_id 语义保持兼容
 - 3. 平台扩展字段随适配器版本发布定义（名称、类型、语义、必填条件、不支持行为），不得让消费者读源码猜测
 - 4. 兼容优先：旧方法签名、旧账户参数（account_id/_account_id 双兼容）、失败响应透传不得破坏；detail_type/group_id 等既有字段语义变更须走配置开关+迁移说明
-- 5. 框架为软依赖：不声明 ErisPulse 硬依赖，运行时版本检测；新代码尽量兼容旧 ErisPulse（用到新 API 时注明最低版本，注意 emit_event 等旧框架缺失 API 的兼容分支）
+- 5. 框架为软依赖：`dependencies` 不声明 ErisPulse 硬依赖，运行时版本检测；最低支持版本在 `[tool.erispulse].min_sdk` 声明（当前 2.7.1），新代码尽量兼容旧 ErisPulse（用到新 API 时注明最低版本，注意 emit_event 等旧框架缺失 API 的兼容分支）
 
 ## 代码与测试
 - 6. 公共方法完整 docstring（:param/:return/:raises）与类型标注；注释只写客观事实，不写设计缘由与历史叙事
